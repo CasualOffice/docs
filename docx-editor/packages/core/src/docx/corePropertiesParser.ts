@@ -28,6 +28,19 @@
 
 import { escapeXml } from './serializer/xmlUtils';
 
+/**
+ * A date as `dcterms:W3CDTF` text, to the second: `2026-01-15T09:30:00Z`.
+ *
+ * `Date.toISOString()` always carries milliseconds (`…:00.421Z`). That is
+ * valid W3CDTF, but Microsoft Word refuses to open a package whose
+ * `dcterms:created` / `dcterms:modified` carry a fraction ("Word found
+ * unreadable content"), while LibreOffice and OnlyOffice accept it. Word
+ * itself writes whole seconds, so we do too.
+ */
+export function toW3CDTF(date: Date): string {
+  return date.toISOString().replace(/\.\d{3}Z$/, 'Z');
+}
+
 export interface CoreProperties {
   title?: string;
   subject?: string;
@@ -80,7 +93,7 @@ const FIELDS: FieldSpec[] = [
       const d = new Date(t);
       return Number.isNaN(d.getTime()) ? undefined : d;
     },
-    format: (v) => (v instanceof Date ? v.toISOString() : ''),
+    format: (v) => (v instanceof Date ? toW3CDTF(v) : ''),
   },
   {
     key: 'modified',
@@ -90,7 +103,7 @@ const FIELDS: FieldSpec[] = [
       const d = new Date(t);
       return Number.isNaN(d.getTime()) ? undefined : d;
     },
-    format: (v) => (v instanceof Date ? v.toISOString() : ''),
+    format: (v) => (v instanceof Date ? toW3CDTF(v) : ''),
   },
 ];
 

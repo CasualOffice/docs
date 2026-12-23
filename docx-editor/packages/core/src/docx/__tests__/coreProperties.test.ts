@@ -92,8 +92,10 @@ describe('applyCorePropertiesToXml', () => {
     const out = applyCorePropertiesToXml(EMPTY_CORE_PROPERTIES_XML, {
       created: new Date('2026-05-16T00:00:00Z'),
     });
+    // Whole seconds: Word rejects a core.xml whose W3CDTF date carries
+    // milliseconds ("unreadable content"), so `.000` must not be written.
     expect(out).toContain(
-      '<dcterms:created xsi:type="dcterms:W3CDTF">2026-05-16T00:00:00.000Z</dcterms:created>'
+      '<dcterms:created xsi:type="dcterms:W3CDTF">2026-05-16T00:00:00Z</dcterms:created>'
     );
   });
 
