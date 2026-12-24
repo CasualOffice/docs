@@ -48,7 +48,11 @@ import {
 import { RELATIONSHIP_TYPES } from './relsParser';
 import { type RawDocxContent } from './unzip';
 import { escapeXml } from './serializer/xmlUtils';
-import { applyCorePropertiesToXml, EMPTY_CORE_PROPERTIES_XML } from './corePropertiesParser';
+import {
+  applyCorePropertiesToXml,
+  EMPTY_CORE_PROPERTIES_XML,
+  toW3CDTF,
+} from './corePropertiesParser';
 
 /**
  * Find the highest rId number in a relationships XML string.
@@ -455,11 +459,9 @@ export async function repackDocx(doc: Document, options: RepackOptions = {}): Pr
 
   // Copy all files from original ZIP
   for (const [path, file] of Object.entries(originalZip.files)) {
-    // Skip directories
-    if (file.dir) {
-      newZip.folder(path.replace(/\/$/, ''));
-      continue;
-    }
+    // Skip directories — a ZIP item for a folder is not an OPC part (see
+    // `withoutFolderEntries`), so one in the source package is not carried over.
+    if (file.dir) continue;
 
     // Get original file content
     const content = await file.async('arraybuffer');
@@ -552,7 +554,7 @@ export async function repackDocx(doc: Document, options: RepackOptions = {}): Pr
   }
 
   // Generate the new DOCX file
-  const arrayBuffer = await newZip.generateAsync({
+  const arrayBuffer = await withoutFolderEntries(newZip).generateAsync({
     type: 'arraybuffer',
     compression: 'DEFLATE',
     compressionOptions: { level: compressionLevel },
@@ -582,11 +584,9 @@ export async function repackDocxFromRaw(
 
   // Copy all files from original ZIP
   for (const [path, file] of Object.entries(rawContent.originalZip.files)) {
-    // Skip directories
-    if (file.dir) {
-      newZip.folder(path.replace(/\/$/, ''));
-      continue;
-    }
+    // Skip directories — a ZIP item for a folder is not an OPC part (see
+    // `withoutFolderEntries`), so one in the source package is not carried over.
+    if (file.dir) continue;
 
     // Get original file content
     const content = await file.async('arraybuffer');
@@ -658,7 +658,7 @@ export async function repackDocxFromRaw(
   }
 
   // Generate the new DOCX file
-  const arrayBuffer = await newZip.generateAsync({
+  const arrayBuffer = await withoutFolderEntries(newZip).generateAsync({
     type: 'arraybuffer',
     compression: 'DEFLATE',
     compressionOptions: { level: compressionLevel },
@@ -872,7 +872,7 @@ export async function updateDocumentXml(
   });
 
   // Generate new DOCX
-  return zip.generateAsync({
+  return withoutFolderEntries(zip).generateAsync({
     type: 'arraybuffer',
     compression: 'DEFLATE',
     compressionOptions: { level: compressionLevel },
@@ -903,7 +903,7 @@ export async function updateXmlFile(
     compressionOptions: { level: compressionLevel },
   });
 
-  return zip.generateAsync({
+  return withoutFolderEntries(zip).generateAsync({
     type: 'arraybuffer',
     compression: 'DEFLATE',
     compressionOptions: { level: compressionLevel },
@@ -945,7 +945,7 @@ export async function applyUpdatesToZip(
     });
   }
 
-  return zip.generateAsync({
+  return withoutFolderEntries(zip).generateAsync({
     type: 'arraybuffer',
     compression: 'DEFLATE',
     compressionOptions: { level: compressionLevel },
@@ -997,7 +997,7 @@ export async function addRelationship(
   // Update the ZIP
   zip.file(relsPath, updatedRelsXml);
 
-  const buffer = await zip.generateAsync({
+  const buffer = await withoutFolderEntries(zip).generateAsync({
     type: 'arraybuffer',
     compression: 'DEFLATE',
     compressionOptions: { level: 6 },
@@ -1030,10 +1030,13 @@ export async function addMedia(
   zip.file(mediaPath, data);
 
   // Add relationship
-  const relResult = await addRelationship(await zip.generateAsync({ type: 'arraybuffer' }), {
-    type: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/image',
-    target: `media/${filename}`,
-  });
+  const relResult = await addRelationship(
+    await withoutFolderEntries(zip).generateAsync({ type: 'arraybuffer' }),
+    {
+      type: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/image',
+      target: `media/${filename}`,
+    }
+  );
 
   // Update content types if needed
   const contentTypesFile = zip.file('[Content_Types].xml');
@@ -1059,7 +1062,7 @@ export async function addMedia(
       finalZip.file('[Content_Types].xml', updatedContentTypes);
 
       return {
-        buffer: await finalZip.generateAsync({
+        buffer: await withoutFolderEntries(finalZip).generateAsync({
           type: 'arraybuffer',
           compression: 'DEFLATE',
           compressionOptions: { level: 6 },
@@ -1135,7 +1138,7 @@ export function updateCoreProperties(
   let result = corePropsXml;
 
   if (options.updateModifiedDate) {
-    const now = new Date().toISOString();
+    const now = toW3CDTF(new Date());
 
     // Update dcterms:modified
     if (result.includes('<dcterms:modified')) {
@@ -1296,6 +1299,30 @@ export function isDocxBuffer(buffer: ArrayBuffer): boolean {
 }
 
 // ============================================================================
+// PACKAGE HYGIENE
+// ============================================================================
+
+/**
+ * Drop the ZIP items that stand for directories, and hand the archive back.
+ *
+ * JSZip defaults to `createFolders: true`, so writing `word/_rels/document.xml.rels`
+ * also adds zero-length items for `word/` and `word/_rels/`. The Open Packaging
+ * Conventions (ECMA-376 Part 2) know parts only — a ZIP item for a folder is
+ * not one — and readers differ on it: LibreOffice and OnlyOffice ignore the
+ * items, Microsoft Word refuses the package. The parts themselves are stored
+ * under their full paths either way, so nothing else changes.
+ *
+ * Applied where a package is generated rather than at each `zip.file()` call,
+ * so a new call site cannot reintroduce the entries.
+ */
+function withoutFolderEntries(zip: JSZip): JSZip {
+  for (const name of Object.keys(zip.files)) {
+    if (zip.files[name].dir) delete zip.files[name];
+  }
+  return zip;
+}
+
+// ============================================================================
 // CREATE NEW DOCX
 // ============================================================================
 
@@ -1385,7 +1412,7 @@ export async function createEmptyDocx(): Promise<ArrayBuffer> {
   );
 
   // Core properties
-  const now = new Date().toISOString();
+  const now = toW3CDTF(new Date());
   zip.file(
     'docProps/core.xml',
     `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -1406,7 +1433,7 @@ export async function createEmptyDocx(): Promise<ArrayBuffer> {
 </Properties>`
   );
 
-  return zip.generateAsync({
+  return withoutFolderEntries(zip).generateAsync({
     type: 'arraybuffer',
     compression: 'DEFLATE',
     compressionOptions: { level: 6 },
